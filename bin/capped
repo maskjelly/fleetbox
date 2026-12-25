@@ -2,7 +2,7 @@
 # capped — start an AI agent (or anything) in its own memory-capped box, so one runaway agent can't starve the rest.
 #
 #   capped claude                 # Claude Code, slowed at 14G and its largest process killed at 16G
-#   capped codex
+#   capped codex                  # or gemini, aider, cursor-agent, opencode: any command
 #   CAPPED_HIGH=8G CAPPED_MAX=10G capped claude
 #
 # The cap covers the agent and every command it runs. heavy/light checks it starts get their own caps on top.

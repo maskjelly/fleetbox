@@ -1,6 +1,6 @@
 # Fleetbox rules: many AI agents, one machine
 
-Paste this into `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` or your repo's `AGENTS.md` (or `@import` it), then edit
+Give this to your agents (Claude `CLAUDE.md`, `AGENTS.md`, Gemini `GEMINI.md`, Cursor rules: any rules file), then edit
 the parts marked **(yours)**. Every rule is here because breaking it cost us a crash, a lost change or a rejected PR.
 
 ## Talk like a teammate, not a report generator

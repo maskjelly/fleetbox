@@ -4,9 +4,11 @@
 #   light <command> [args...]      e.g. light bun run test src/foo.test.ts
 #                                       light npx jest apps/x/src/a.spec.ts libs/y/b.spec.ts
 #                                       light npx vitest run src/components/Button.test.tsx
+#                                       light pytest tests/test_api.py
 #
 # Rules it enforces (so the memory protection stays):
-#   - Only runs commands that name test files (*.test.*, *.spec.*, or a __tests__/ path) and are not a
+#   - Only runs commands that name test files (*.test.ts, *.spec.js, __tests__/, test_x.py, x_test.py, x_test.go,
+#     x_spec.rb, tests/x.rs) and are not a
 #     typecheck, build, lint or install. Anything else is refused: use `heavy`.
 #   - Never beside a heavy check, and one at a time per worktree folder.
 #   - Below 7 GB available on the machine, every small check but the first is stopped.
@@ -30,7 +32,7 @@ fi
 
 all="$*"
 if grep -Eqi '(^|[ /])(tsc|typecheck|tsgo|build|lint|eslint|oxlint|install|ci|vite build|moon)( |$|:)' <<<"$all" \
-   || ! grep -Eq '\.(test|spec)\.[cm]?[jt]sx?( |$)|__tests__/' <<<"$all"; then
+   || ! grep -Eq '\.(test|spec)\.[cm]?[jt]sx?( |$|:)|__tests__/|(^|[ /])test_[A-Za-z0-9_]+\.py( |$|:)|_test\.(py|go)( |$|:)|_spec\.rb( |$|:)|(^|[ /])tests?/[^ ]+\.(py|rs|rb)( |$|:)' <<<"$all"; then
   echo "light: only for runs that name test files (no typecheck/build/lint/install). Use: heavy $all" >&2
   exit 2
 fi

@@ -43,10 +43,10 @@ case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "  add ~/.local/bin to your
 
 cat <<EOT
 
-Done. Last step: give your agents the rules. Add this line to ~/.claude/CLAUDE.md (Claude Code)
-or paste the file into ~/.codex/AGENTS.md (Codex):
+Done. Last step: give your agents the rules in $R/rules/AGENTS.md
+  Claude Code:  add the line  @$R/rules/AGENTS.md  to ~/.claude/CLAUDE.md
+  Codex and other AGENTS.md readers: paste it into ~/.codex/AGENTS.md or your repo's AGENTS.md
+  Gemini CLI:   paste it into ~/.gemini/GEMINI.md;  Cursor, Aider, others: your tool's rules file
 
-  @$R/rules/AGENTS.md
-
-Then start each agent with:  capped claude   (or: capped codex)
+Then start each agent with:  capped <agent>   (capped claude, capped codex, capped gemini ...)
 EOT

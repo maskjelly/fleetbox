@@ -4,7 +4,7 @@
 
 ---
 
-One Claude Code or Codex session is easy. Six at once on one box is not: two typechecks start together and the
+One AI coding agent is easy (Claude Code, Codex, Gemini CLI, Aider, Cursor, anything that runs in a terminal). Six at once on one box is not: two typechecks start together and the
 machine freezes, agents edit the same checkout, a test run kills the database, and every PR comes back from review
 with the same five comments.
 
@@ -45,13 +45,17 @@ git clone https://github.com/maskjelly/fleetbox && cd fleetbox
 ./install.sh --system   # optional: machine-wide memory caps and earlyoom (sudo)
 ```
 
-Then add one line to `~/.claude/CLAUDE.md` so your agents follow the rules:
+Then give your agents the rules. Fleetbox works with any agent; only this step differs:
 
-```
-@/path/to/fleetbox/rules/AGENTS.md
-```
+| Agent | Where the rules go |
+| --- | --- |
+| Claude Code | add `@/path/to/fleetbox/rules/AGENTS.md` to `~/.claude/CLAUDE.md` (the review agents are installed for you) |
+| Codex, opencode, others reading `AGENTS.md` | paste `rules/AGENTS.md` into `~/.codex/AGENTS.md` or the repo's `AGENTS.md` |
+| Gemini CLI | paste it into `~/.gemini/GEMINI.md` |
+| Cursor, Aider, anything else | your tool's rules file; the review agents are plain prompts you can paste |
 
-Codex: paste `rules/AGENTS.md` into `~/.codex/AGENTS.md`.
+The tools themselves are plain commands, so any agent (or person) can use them. They don't care about language:
+`heavy` takes any command, `light` knows JS/TS, Python, Go, Ruby and Rust test files.
 
 ## A day with it
 
