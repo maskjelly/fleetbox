@@ -1,0 +1,7 @@
+# ~/.config/fleetbox/config  (bash, sourced by `ticket`)
+# The folder that holds your repo (or several repo clones side by side).
+# FLEETBOX_WORKSPACE=$HOME/code/my-product
+# Where new branches start. Per repo (dashes become underscores), or one for all. Default: origin's default branch.
+# FLEETBOX_BASE_api_server=origin/staging
+# FLEETBOX_BASE=origin/develop
+# FLEETBOX_ISOLATED_TESTS=/web-app/        # regex: worktree folders whose tests share no ports or databases (light runs them side by side)

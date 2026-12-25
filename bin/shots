@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# shots — every screenshot a PR needs, in one headless run: desktop + phone, light + dark.
+#
+#   shots <url-or-path>... [--base http://localhost:3000] [--out DIR] [--name PREFIX]
+#         [--state auth.json] [--cookie 'name=value'] [--wait-for 'css selector'] [--full] [--only desktop|phone]
+#
+#   shots /settings --base http://localhost:3000 --out evidence/after --state auth.json
+#
+# For each page it writes up to 4 PNGs: <name>-desktop-light, -desktop-dark, -phone-light, -phone-dark
+# (desktop 1440x900, phone 390x844 at 3x). Dark/light come from prefers-color-scheme. A path is joined to --base
+# (default $SHOTS_BASE or http://localhost:3000). Prints each file path, so an agent can embed them in a report.
+#   --state     a Playwright storage-state JSON (cookies + localStorage) of a signed-in session
+#   --cookie    repeatable; set on the base host
+#   --wait-for  wait until this selector is visible before shooting (default: network idle, then --settle)
+#   --settle    ms to wait after that for late data (default 4000)
+#   --only      desktop or phone
+# Uses Playwright from FLEETBOX_PLAYWRIGHT (a playwright-core folder), else the current project's node_modules,
+# else the global npm install, and the chromium already cached by Playwright. Installs nothing.
+set -uo pipefail
+case "${1:-}" in -h|--help|"") sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;; esac
+PW=${FLEETBOX_PLAYWRIGHT:-}
+if [[ -z $PW ]]; then
+  d=$PWD
+  while [[ $d != / ]]; do
+    for c in "$d/node_modules/playwright-core" "$d/node_modules/playwright"; do [[ -f $c/package.json ]] && { PW=$c; break 2; }; done
+    d=$(dirname "$d")
+  done
+fi
+if [[ -z $PW ]] && g=$(npm root -g 2>/dev/null); then
+  for c in "$g/playwright-core" "$g/playwright"; do [[ -f $c/package.json ]] && { PW=$c; break; }; done
+fi
+[[ -n $PW ]] || { echo "shots: no Playwright found. Run: npm i -g playwright && npx playwright install chromium" >&2; exit 1; }
+exec node "$(dirname "$(readlink -f "$0")")/../share/shots/shots.mjs" "$PW" "$@"

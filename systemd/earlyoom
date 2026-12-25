@@ -1,0 +1,3 @@
+# earlyoom: when the whole machine drops below 4% free RAM, kill the largest process before the kernel freezes.
+# Databases, Docker and ssh are never picked. Installed by `install.sh --system` as /etc/default/earlyoom.
+EARLYOOM_ARGS="-m 4,2 -s 100,100 -r 3600 -n --avoid ^(sshd|systemd.*|dockerd|containerd.*|mysqld|postgres|mongod|redis-server|init)$"

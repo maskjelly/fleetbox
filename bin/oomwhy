@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# oomwhy — was something just killed for memory? Explains recent memory kills in plain words.
+#
+#   oomwhy                 # last 15 minutes
+#   oomwhy --since <epoch> # since a unix timestamp (heavy uses this)
+#   oomwhy --minutes 60
+#
+# Reads two sources (your user needs to read the journal: add it to the adm or systemd-journal group):
+#   1. earlyoom: machine RAM nearly exhausted, it killed the biggest process.
+#   2. kernel cgroup OOM: one agent hit its own memory cap, or all agents together hit the user cap.
+# Exit 0 = found a memory kill in the window, 1 = none found.
+set -uo pipefail
+
+since=$(( $(date +%s) - 900 ))
+case "${1:-}" in
+	--since) since=$2 ;;
+	--minutes) since=$(( $(date +%s) - $2 * 60 )) ;;
+	"") ;;
+	*) echo "usage: oomwhy [--since <epoch> | --minutes <n>]" >&2; exit 2 ;;
+esac
+
+my_cg=$(cut -d: -f3 /proc/$$/cgroup)
+found=1
+
+eo=$(journalctl -u earlyoom --since "@$since" -o short-iso --no-pager -q 2>/dev/null \
+	| grep -E 'to process [0-9]|escalating|exited after|kill failed' | sed -E 's/^[^ ]+ [^ ]+ //')
+if [ -n "$eo" ]; then
+	found=0
+	echo "== earlyoom: the whole machine was nearly out of RAM, so it killed the largest process:"
+	echo "$eo" | cut -c1-300 | sed 's/^/   /'
+fi
+
+kk=$(journalctl -k --since "@$since" -o short-iso --no-pager -q 2>/dev/null | grep -E 'oom-kill:|Killed process')
+if [ -n "$kk" ]; then
+	found=0
+	echo "== kernel OOM killer:"
+	while IFS= read -r line; do
+		if [[ $line == *oom-kill:* ]]; then
+			oom=$(grep -oE 'oom_memcg=[^,]*' <<<"$line" | cut -d= -f2)
+			task_cg=$(grep -oE 'task_memcg=[^,]*' <<<"$line" | cut -d= -f2)
+			task=$(grep -oE 'task=[^,]*' <<<"$line" | cut -d= -f2)
+			pid=$(grep -oE 'pid=[0-9]+' <<<"$line" | cut -d= -f2)
+			case "$oom" in
+				*/fleetbox-heavy-*|*/fleetbox-light-*) why="a queued check hit its own cap" ;;
+				*.scope) why="one agent hit its memory cap ($(basename "$oom"))" ;;
+				*/user-*.slice) why="all agents together hit the user memory cap" ;;
+				""|/) why="the whole machine ran out of memory" ;;
+				*) why="cgroup $oom hit its limit" ;;
+			esac
+			who="another agent or service"
+			[ "$task_cg" = "$my_cg" ] && who="THIS agent"
+			echo "   killed $task (pid $pid) in $who: $why"
+		else
+			echo "   ${line#* * }" | cut -c1-200
+		fi
+	done <<<"$kk"
+fi
+
+if [ "$found" -eq 0 ]; then
+	cat <<-'EOF2'
+	== What to do: this was a memory limit, not a code failure. Do NOT re-run the same command unchanged.
+	   Narrow it (one package's typecheck, lint only changed files, one test file), or wait for
+	   other heavy jobs to finish (`ls /tmp/fleetbox-locks`, `free -g`), then run it once more.
+	EOF2
+else
+	echo "oomwhy: no memory kills since $(date -d "@$since" '+%H:%M:%S')."
+fi
+exit "$found"

@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# heavy — run a memory-heavy command through a machine-wide queue.
+#
+#   heavy <command> [args...]
+#   e.g. heavy bun run typecheck:app
+#        heavy npx jest tests/foo.test.js
+#
+# One shared check at a time across all agents, including light. Keep the
+# 10 GiB job budget (HEAVY_JOB_GB) and 6 GiB machine reserve (HEAVY_RESERVE_GB). Waiting never reserves memory.
+# The job runs in its own systemd scope with a hard memory cap (12 GiB, or its
+# budget if larger) and no swap. Anything it leaves running is stopped with it.
+# HEAVY_TIMEOUT bounds the queue wait (default 0: no timeout).
+set -uo pipefail
+
+[ $# -gt 0 ] || { echo "usage: heavy <command> [args...]" >&2; exit 2; }
+lane=heavy
+budget=${HEAVY_JOB_GB:-10}
+reserve=${HEAVY_RESERVE_GB:-6}
+timeout=${HEAVY_TIMEOUT:-0}
+if ! [[ $budget =~ ^[1-9][0-9]*$ && $reserve =~ ^(0|[1-9][0-9]*)$ && $timeout =~ ^(0|[1-9][0-9]*)$ ]]; then
+  echo "heavy: invalid RAM budget, reserve or timeout" >&2
+  exit 2
+fi
+source "$(dirname "$(readlink -f "$0")")/../lib/check-lock.bash" || exit 1
+
+check_ready() {
+	local available room
+	available=$(check_available_gb)
+	if (( available < budget + reserve )); then
+		reason="$available GiB available on this machine, need $((budget + reserve)) GiB"
+		return 1
+	fi
+	room=$(check_shared_room_gb)
+	if (( room < budget )); then
+		reason="$room GiB available in shared user budget, need $budget GiB"
+		return 1
+	fi
+	return 0
+}
+
+check_acquire
+run_start=$(date +%s)
+check_start "$@"
+check_finish
+# On failure, say plainly if the cause was a memory kill (earlyoom or a cgroup cap),
+# since the command itself usually just dies with "Killed" or a vague exit 1.
+if [ "$rc" -eq 137 ]; then
+	echo "heavy: NOT RUN TO COMPLETION: killed, most likely at its $cap_gb GB memory cap; narrow the check, or set HEAVY_JOB_GB to what it needs" >&2
+fi
+if [ "$rc" -ne 0 ] && command -v oomwhy >/dev/null; then
+	if report=$(oomwhy --since "$run_start" 2>/dev/null); then
+		{
+			echo
+			echo "heavy: ⚠ exit $rc: a process was KILLED FOR MEMORY during this run."
+			echo "$report"
+		} >&2
+	elif [ "$rc" -eq 137 ] || [ "$rc" -eq 143 ]; then
+		echo "heavy: exit $rc means the command got SIGKILL/SIGTERM, but no memory kill was logged; something else stopped it." >&2
+	fi
+fi
+exit $rc

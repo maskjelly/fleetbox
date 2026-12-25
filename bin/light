@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# light — named tests: up to 3 run together, once no heavy check is in line.
+#
+#   light <command> [args...]      e.g. light bun run test src/foo.test.ts
+#                                       light npx jest apps/x/src/a.spec.ts libs/y/b.spec.ts
+#                                       light npx vitest run src/components/Button.test.tsx
+#
+# Rules it enforces (so the memory protection stays):
+#   - Only runs commands that name test files (*.test.*, *.spec.*, or a __tests__/ path) and are not a
+#     typecheck, build, lint or install. Anything else is refused: use `heavy`.
+#   - Never beside a heavy check, and one at a time per worktree folder.
+#   - Below 7 GB available on the machine, every small check but the first is stopped.
+#   - Starts only when the box has at least LIGHT_MIN_FREE_GB (12) GB available; otherwise waits.
+#   - A run whose processes grow past LIGHT_MAX_GB (4) GB together is stopped with a message: rerun it with heavy.
+# The command runs once; its exit code is returned (124 = stopped for size, 75 = gave up waiting).
+# LIGHT_TIMEOUT=<seconds> gives up waiting after that long (default 0: never).
+set -uo pipefail
+
+[ $# -gt 0 ] || { echo "usage: light <test command naming test files>" >&2; exit 2; }
+
+lane=light
+min_free=${LIGHT_MIN_FREE_GB:-12}
+max_gb=${LIGHT_MAX_GB:-4}
+timeout=${LIGHT_TIMEOUT:-0}
+source "$(dirname "$(readlink -f "$0")")/../lib/check-lock.bash" || exit 1
+if ! [[ $timeout =~ ^(0|[1-9][0-9]*)$ && $min_free =~ ^(0|[1-9][0-9]*)$ && $max_gb =~ ^[1-9][0-9]*$ ]]; then
+  echo "light: invalid RAM limit or timeout" >&2
+  exit 2
+fi
+
+all="$*"
+if grep -Eqi '(^|[ /])(tsc|typecheck|tsgo|build|lint|eslint|oxlint|install|ci|vite build|moon)( |$|:)' <<<"$all" \
+   || ! grep -Eq '\.(test|spec)\.[cm]?[jt]sx?( |$)|__tests__/' <<<"$all"; then
+  echo "light: only for runs that name test files (no typecheck/build/lint/install). Use: heavy $all" >&2
+  exit 2
+fi
+
+free_gb() { awk '/MemAvailable/ {printf "%d", $2/1048576}' /proc/meminfo; }
+
+# Sum RSS (GB) of a process and all its descendants.
+tree_gb() {
+  local root=$1
+  ps -e -o pid=,ppid=,rss= | awk -v root="$root" '
+    { pp[$1]=$2; rss[$1]=$3 }
+    END {
+      for (p in pp) { q=p; while (q!="" && q!=0 && q!=1) { if (q==root) { s+=rss[p]; break } q=pp[q] } }
+      printf "%d", s/1048576
+    }'
+}
+
+check_ready() {
+  local free
+  free=$(free_gb)
+  [[ $free =~ ^[0-9]+$ ]] && (( free >= min_free )) && return 0
+  reason="only ${free:-unknown} GiB available, need $min_free GiB"
+  return 1
+}
+
+# Its memory would sit outside our cap.
+for word in "$@"; do
+  if [[ $word == *docker* ]] || { [[ -f $word && $(stat -c %s "$word") -lt 200000 ]] && grep -Iqw docker "$word"; }; then
+    echo "light: this starts Docker containers, so it needs the big lane. Use: heavy $all" >&2
+    exit 2
+  fi
+done
+(( max_gb <= 4 )) || max_gb=4
+check_acquire
+check_start "$@"
+while kill -0 "$child" 2>/dev/null; do
+  if (( light_slot > 1 && $(check_available_gb) < 7 )); then
+    echo "light: NOT RUN TO COMPLETION: the machine is short of memory, so this check was stopped; run it again" >&2
+    check_stop 124
+  fi
+  if (( $(tree_gb "$child") >= max_gb )); then
+    echo "light: run grew past ${max_gb} GB, stopped it with its workers; rerun with heavy" >&2
+    check_stop 124
+  fi
+  sleep 1
+done
+check_finish
+if (( rc == 137 )); then
+  echo "light: NOT RUN TO COMPLETION: killed, most likely at its 4 GB memory cap; rerun with heavy" >&2
+fi
+exit "$rc"

@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# ticket — one short-lived git worktree per agent task, so parallel agents never share a checkout.
+#
+#   ticket new <type>/<slug> [repo...]   make $FLEETBOX_WORKSPACE/.worktrees/<slug>/<repo> on branch <type>/<slug>
+#                                        - branch already on origin → check it out (follow-up work on a PR)
+#                                        - otherwise → new branch from the repo's base (see "Base branch" below)
+#                                        - no repo named and the workspace is itself a repo → that repo
+#   ticket rm  <slug> [--force]          delete the worktrees + local branches, only once everything is pushed
+#   ticket ls                            every worktree with its branch, PR and whether it is safe to remove
+#
+# Workspace: FLEETBOX_WORKSPACE (default: the current git repo's root, else the current folder). It is either one
+# repo, or a folder holding several repo clones side by side.
+# Base branch: FLEETBOX_BASE_<repo> (dashes as underscores, e.g. FLEETBOX_BASE_api_server=origin/staging), else
+# FLEETBOX_BASE, else origin's default branch. Put them in ~/.config/fleetbox/config.
+# Dependencies are installed with the repo's own package manager (bun, pnpm, yarn, npm) unless TICKET_NO_INSTALL=1.
+#
+# Lifecycle: new → work → push + PR → rm.  More changes later? `ticket new` the same branch again.
+set -euo pipefail
+[ -f "$HOME/.config/fleetbox/config" ] && . "$HOME/.config/fleetbox/config"
+
+WS_ROOT=${FLEETBOX_WORKSPACE:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}
+case "$WS_ROOT" in */.worktrees/*) WS_ROOT=${WS_ROOT%%/.worktrees/*} ;; esac
+
+die() { echo "ticket: $*" >&2; exit 1; }
+wt_dir() { echo "$WS_ROOT/.worktrees/$1"; }
+single() { [ -e "$WS_ROOT/.git" ]; }
+src() { if single; then echo "$WS_ROOT"; else echo "$WS_ROOT/$1"; fi; }
+
+install_deps() {
+  local p=$1
+  [ "${TICKET_NO_INSTALL:-0}" = 1 ] && return 0
+  ( cd "$p"
+    if   [ -f bun.lock ] || [ -f bun.lockb ]; then bun install --frozen-lockfile
+    elif [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile
+    elif [ -f yarn.lock ]; then yarn install --frozen-lockfile
+    elif [ -f package-lock.json ]; then npm ci
+    fi ) >/dev/null 2>&1 || echo "ticket: dependency install had errors in $p; run it there by hand" >&2
+}
+
+cmd_new() {
+  local branch="${1:-}"; shift || true
+  [[ "$branch" =~ ^[a-z]+/[a-z0-9][a-z0-9._-]*$ ]] || die "usage: ticket new <type>/<slug> [repo...]   e.g. ticket new fix/login-expiry api web"
+  if [ $# -eq 0 ]; then single || die "name at least one repo folder in $WS_ROOT"; set -- "$(basename "$WS_ROOT")"; fi
+  local slug="${branch#*/}" r base path var repo
+  for r in "$@"; do
+    repo=$(src "$r"); [ -e "$repo/.git" ] || die "unknown repo '$r' (no $repo/.git)"
+    [ ! -e "$(wt_dir "$slug")/$r" ] || die "$(wt_dir "$slug")/$r already exists"
+  done
+  grep -qxF '.worktrees/' "$WS_ROOT/.git/info/exclude" 2>/dev/null || { single && echo '.worktrees/' >> "$WS_ROOT/.git/info/exclude"; } || true
+  for r in "$@"; do
+    repo=$(src "$r"); path="$(wt_dir "$slug")/$r"; mkdir -p "$(dirname "$path")"
+    git -C "$repo" fetch origin --prune --quiet
+    if git -C "$repo" show-ref --verify --quiet "refs/remotes/origin/$branch"; then
+      git -C "$repo" show-ref --verify --quiet "refs/heads/$branch" && die "$r: local branch $branch already exists (see: ticket ls)"
+      echo "== $r: continuing existing origin/$branch"
+      git -C "$repo" worktree add -q -b "$branch" "$path" "origin/$branch"
+      git -C "$path" branch --set-upstream-to "origin/$branch" >/dev/null
+    else
+      var="FLEETBOX_BASE_${r//[-.]/_}"
+      base=${!var:-${FLEETBOX_BASE:-}}
+      if [ -z "$base" ]; then
+        git -C "$repo" remote set-head origin --auto >/dev/null 2>&1 || true
+        base=$(git -C "$repo" symbolic-ref --quiet --short refs/remotes/origin/HEAD) || die "$r: cannot resolve origin's default branch"
+      fi
+      git -C "$repo" rev-parse --verify --quiet "$base" >/dev/null || die "$r: $base does not exist"
+      echo "== $r: new branch $branch from $base"
+      git -C "$repo" worktree add -q --no-track -b "$branch" "$path" "$base"
+    fi
+    install_deps "$path"
+  done
+  echo "Ready: $(wt_dir "$slug")   branch: $branch"
+}
+
+# prints a reason and returns 1 if the worktree still has work that only exists locally
+unpushed() {
+  local p="$1" br; br=$(git -C "$p" branch --show-current)
+  [ -z "$(git -C "$p" status --porcelain)" ] || { echo "uncommitted changes"; return 1; }
+  if [ -z "$br" ]; then
+    [ -n "$(git -C "$p" branch -r --contains HEAD 2>/dev/null)" ] || { echo "commit not on origin (no branch)"; return 1; }
+    return 0
+  fi
+  git -C "$p" fetch origin --quiet "$br" 2>/dev/null || { echo "branch $br not on origin"; return 1; }
+  [ "$(git -C "$p" rev-list --count "origin/$br..HEAD")" -eq 0 ] || { echo "unpushed commits"; return 1; }
+}
+
+cmd_rm() {
+  local slug="${1:-}" force=false; [ "${2:-}" = "--force" ] && force=true
+  [ -n "$slug" ] || die "usage: ticket rm <slug> [--force]"
+  local dir p r br why; dir=$(wt_dir "$slug")
+  [ -d "$dir" ] || die "no worktree at $dir"
+  case "$PWD/" in "$dir"/*) die "you are inside $dir; cd out of it first" ;; esac
+  for p in "$dir"/*/; do
+    p=${p%/}; [ -e "$p/.git" ] || continue
+    if ! $force && ! why=$(unpushed "$p"); then die "$(basename "$p"): $why — push first (or --force to discard)"; fi
+  done
+  for p in "$dir"/*/; do
+    p=${p%/}; [ -e "$p/.git" ] || continue
+    r=$(basename "$p"); br=$(git -C "$p" branch --show-current)
+    git -C "$(src "$r")" worktree remove --force "$p"
+    [ -z "$br" ] || git -C "$(src "$r")" branch -D "$br" >/dev/null
+    echo "== $r: removed worktree, local branch ${br:-(none)} deleted (still on origin)"
+  done
+  rmdir "$dir" 2>/dev/null || echo "ticket: $dir still holds files that are not worktrees (screenshots?): copy what you need, then delete it" >&2
+}
+
+cmd_ls() {
+  local d p br pr state
+  shopt -s nullglob
+  for d in "$WS_ROOT"/.worktrees/*/; do
+    for p in "$d"*/; do
+      p=${p%/}; [ -e "$p/.git" ] || continue
+      br=$(git -C "$p" branch --show-current 2>/dev/null || echo '?')
+      pr=$(cd "$p" && gh pr view "$br" --json number,state --jq '"#\(.number) \(.state)"' 2>/dev/null || echo "no PR")
+      state=$(unpushed "$p" 2>/dev/null) && state="clean+pushed (safe to rm)"
+      printf '%-26s %-16s %-40s %-14s %s\n' "$(basename "$d")" "$(basename "$p")" "$br" "$pr" "$state"
+    done
+  done
+}
+
+case "${1:-}" in
+  new) shift; cmd_new "$@" ;;
+  rm)  shift; cmd_rm "$@" ;;
+  ls)  shift; cmd_ls "$@" ;;
+  *)   sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac
